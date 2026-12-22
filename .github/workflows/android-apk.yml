@@ -1,5 +1,5 @@
 name: MobileI2V Android APK
-# Re-trigger after the ResultPage MediaElement property fix.
+# Build and sign a test APK so Android Package Installer accepts it.
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build and sign Android APK
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -34,29 +34,63 @@ jobs:
         run: |
           yes | ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
+      - name: Create temporary test signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/mobilei2v-test.keystore"
+          KEY_PASSWORD="$(openssl rand -hex 24)"
+          echo "MOBILEI2V_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "MOBILEI2V_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storetype JKS \
+            -storepass "$KEY_PASSWORD" \
+            -keypass "$KEY_PASSWORD" \
+            -alias mobilei2v-test \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=MobileI2V Test, OU=Android, O=MobileI2V, C=US"
+
       - name: Restore
         run: dotnet restore src/MobileI2VConsole/MobileI2VConsole.csproj
 
-      - name: Publish Android APK
-        run: dotnet publish src/MobileI2VConsole/MobileI2VConsole.csproj -f net10.0-android -c Release -p:AndroidPackageFormat=apk
+      - name: Publish signed Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish src/MobileI2VConsole/MobileI2VConsole.csproj \
+            -f net10.0-android -c Release \
+            -p:AndroidPackageFormat=apk \
+            -p:AndroidKeyStore=true \
+            -p:AndroidSigningKeyStore="$MOBILEI2V_KEYSTORE_PATH" \
+            -p:AndroidSigningKeyAlias=mobilei2v-test \
+            -p:AndroidSigningKeyPass="$MOBILEI2V_KEY_PASSWORD" \
+            -p:AndroidSigningStorePass="$MOBILEI2V_KEY_PASSWORD"
 
-      - name: Locate APK
+      - name: Locate and verify APK signature
         id: apk
         shell: bash
         run: |
+          set -euo pipefail
           APK="$(find src/MobileI2VConsole/bin/Release/net10.0-android -type f -name '*.apk' -print -quit)"
           if [ -z "$APK" ]; then
             echo "No APK was produced."
             find src/MobileI2VConsole/bin/Release/net10.0-android -maxdepth 4 -type f | head -100
             exit 1
           fi
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "apksigner was not found in Android build-tools."
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
           echo "path=$APK" >> "$GITHUB_OUTPUT"
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
-      - name: Upload APK
+      - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: MobileI2VConsole-Android-APK
+          name: MobileI2VConsole-Android-APK-SIGNED-TEST
           path: ${{ env.APK_PATH }}
           if-no-files-found: error
           retention-days: 7
