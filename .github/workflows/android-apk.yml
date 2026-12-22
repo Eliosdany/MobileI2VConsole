@@ -1,5 +1,5 @@
 name: MobileI2V Android APK
-# Build and sign a test APK so Android Package Installer accepts it.
+# Build, sign, and verify a test APK before publishing the artifact.
 
 on:
   push:
@@ -40,6 +40,7 @@ jobs:
           set -euo pipefail
           KEYSTORE_PATH="${RUNNER_TEMP}/mobilei2v-test.keystore"
           KEY_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEY_PASSWORD"
           echo "MOBILEI2V_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
           echo "MOBILEI2V_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
           keytool -genkeypair -v \
@@ -67,15 +68,17 @@ jobs:
             -p:AndroidSigningKeyPass="$MOBILEI2V_KEY_PASSWORD" \
             -p:AndroidSigningStorePass="$MOBILEI2V_KEY_PASSWORD"
 
-      - name: Locate and verify APK signature
+      - name: Locate and verify signed APK
         id: apk
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find src/MobileI2VConsole/bin/Release/net10.0-android -type f -name '*.apk' -print -quit)"
+          OUTPUT_DIR="src/MobileI2VConsole/bin/Release/net10.0-android"
+          echo "APK files produced:"
+          find "$OUTPUT_DIR" -type f -name '*.apk' -print
+          APK="$(find "$OUTPUT_DIR" -type f -name '*-Signed.apk' -print -quit)"
           if [ -z "$APK" ]; then
-            echo "No APK was produced."
-            find src/MobileI2VConsole/bin/Release/net10.0-android -maxdepth 4 -type f | head -100
+            echo "No signed APK (*-Signed.apk) was produced. Refusing to upload an unsigned package."
             exit 1
           fi
           APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n1)"
